@@ -894,10 +894,12 @@ export class StorybookRenderer {
 
     const pushing = state.boyPose === 'pushing';
     const walkPhase = state.walkPhase;
-    const breathe = Math.sin(state.time * (pushing ? 5.2 : 2.1)) * 1.2 * s;
-    const lean = pushing ? 0.34 + Math.min(0.24, Math.max(0, localAngle) * 0.35) : 0.05;
+    const strainTremble = pushing && state.stamina < 0.38 ? Math.sin(state.time * 42) * 1.15 * (1 - state.stamina) : 0;
+    const breathe = Math.sin(state.time * (pushing ? 6.2 : 2.1)) * 1.35 * s;
+    const lean = pushing ? 0.38 + Math.min(0.28, Math.max(0, localAngle) * 0.42) + (state.strain || 0) * 0.08 : 0.05;
 
     ctx.scale(s, s);
+    ctx.translate(strainTremble, 0);
 
     const stride = pushing ? Math.sin(walkPhase) * 11 : 0;
     const strideY = pushing ? Math.max(0, -Math.cos(walkPhase)) * 3.5 : 0;
@@ -988,13 +990,24 @@ export class StorybookRenderer {
 
     ctx.restore(); // end torso
 
-    // Subtle hairline breath/stamina indicator only when exerting
+    // Subtle hairline breath/stamina indicator & sweat drop when exerting hard
     if (pushing && state.stamina < 0.94) {
-      const barW = 28;
-      ctx.fillStyle = 'rgba(60, 54, 49, 0.16)';
-      ctx.fillRect(-barW / 2, -88, barW, 2.5);
-      ctx.fillStyle = state.stamina < 0.25 ? '#a95a4c' : 'rgba(92, 82, 74, 0.55)';
-      ctx.fillRect(-barW / 2, -88, barW * Math.max(0, state.stamina), 2.5);
+      const barW = 32;
+      ctx.fillStyle = 'rgba(60, 54, 49, 0.18)';
+      ctx.fillRect(-barW / 2, -90, barW, 3);
+      ctx.fillStyle = state.stamina < 0.3 ? '#a95a4c' : 'rgba(92, 82, 74, 0.62)';
+      ctx.fillRect(-barW / 2, -90, barW * Math.max(0, state.stamina), 3);
+
+      // Tiny cartoon-storybook sweat drop when low stamina
+      if (state.stamina < 0.36) {
+        const dropY = -72 + ((state.time * 28) % 10);
+        ctx.fillStyle = 'rgba(176, 198, 208, 0.85)';
+        ctx.beginPath();
+        ctx.moveTo(14, dropY - 4);
+        ctx.quadraticCurveTo(17, dropY + 1, 14, dropY + 3);
+        ctx.quadraticCurveTo(11, dropY + 1, 14, dropY - 4);
+        ctx.fill();
+      }
     }
 
     ctx.restore();

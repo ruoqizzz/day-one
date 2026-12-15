@@ -173,9 +173,30 @@ export class Soundscape {
   }
 
   playNoticeChime() {
-    // Soft melancholic two-note interval (A4 -> E4)
-    this.playFeltNote(440, 1.8, 0.085);
-    setTimeout(() => this.playFeltNote(329.63, 2.2, 0.075), 140);
+    // Low, hollow descending minor-second sigh (definitely NOT a victory chime!)
+    this.playFeltNote(233.08, 1.4, 0.08); // Bb3
+    setTimeout(() => this.playFeltNote(220.0, 2.2, 0.085), 170); // A3
+    setTimeout(() => this.playFeltNote(164.81, 2.4, 0.07), 340); // E3
+  }
+
+  playSlip() {
+    if (!this.initialized || !this.ctx || this.muted) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(980, now);
+    filter.frequency.exponentialRampToValueAtTime(340, now + 0.24);
+    filter.Q.value = 1.6;
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.095, now + 0.03);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.28);
+
+    src.connect(filter).connect(gain).connect(this.master);
+    src.start(now, Math.random() * 0.8, 0.3);
   }
 
   playAckClick() {

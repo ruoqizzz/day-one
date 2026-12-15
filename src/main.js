@@ -4,13 +4,16 @@ import { StorybookRenderer } from './renderer.js';
 
 const STORAGE_KEY = 'day_one_game_save_v1';
 
+function randRange(min, max) {
+  return min + Math.random() * (max - min);
+}
+
 class DayOneGame {
   constructor() {
     this.canvas = document.getElementById('game-canvas');
     this.renderer = new StorybookRenderer(this.canvas);
     this.audio = new Soundscape();
 
-    // DOM elements
     this.ui = {
       titleScreen: document.getElementById('title-screen'),
       btnStart: document.getElementById('btn-start'),
@@ -31,6 +34,8 @@ class DayOneGame {
       flipFace: document.getElementById('flip-face'),
       btnAck: document.getElementById('btn-ack'),
       ackText: document.getElementById('ack-text'),
+      btnContinue: document.getElementById('btn-continue'),
+      continueText: document.getElementById('continue-text'),
       controlHint: document.getElementById('control-hint'),
       endingChoices: document.getElementById('ending-choices'),
       btnRest: document.getElementById('btn-rest'),
@@ -60,6 +65,7 @@ class DayOneGame {
 
     this.state = this._createInitialState();
     this.pendingAckCallback = null;
+    this.pendingContinueCallback = null;
     this.timers = [];
 
     this._bindEvents();
@@ -73,14 +79,15 @@ class DayOneGame {
 
   _createInitialState() {
     return {
-      mode: 'title', // title | playing | cutscene | choice | resting | endless
+      mode: 'title', // title | playing | cutscene | await_continue | choice | resting | endless
       chapterIndex: 0,
       chapter: CHAPTERS[0],
+      activeTriggerAt: 0.99,
       endlessCount: 1,
       time: 0,
-      slopeAngle: (19 * Math.PI) / 180,
-      targetSlopeAngle: (19 * Math.PI) / 180,
-      slopeLerpSpeed: 2.2,
+      slopeAngle: (20 * Math.PI) / 180,
+      targetSlopeAngle: (20 * Math.PI) / 180,
+      slopeLerpSpeed: 2.0,
       waveAmp: 0,
       targetWaveAmp: 0,
       wavePhase: 0,
@@ -96,10 +103,12 @@ class DayOneGame {
       handProgress: 0,
 
       boyU: 0.05,
-      boyPose: 'standing', // standing | pushing | sitting | resting
+      boyPose: 'standing',
       walkPhase: 0,
       stepAccum: 0,
       stamina: 1.0,
+      strain: 0,
+      slipCooldown: 0,
       effortSpent: 0,
       hasPushedOnce: false,
 
@@ -113,16 +122,15 @@ class DayOneGame {
       isResting: false,
       shake: 0,
 
-      // Chapter-specific dynamic flags
       triggered: false,
       lockedByAck: false,
+      midTiltDone: false,
       milestoneIdx: 0,
       noteIdx: 0,
       clutterIdx: 0,
       stuckNotes: [],
       clutter: [],
 
-      // Crow
       crow: {
         visible: true,
         perched: false,
@@ -136,7 +144,6 @@ class DayOneGame {
         landedOnce: false,
       },
 
-      // Ambient UI text on canvas
       whisperText: '',
       whisperAlpha: 0,
       whisperTimer: 0,
@@ -188,7 +195,6 @@ class DayOneGame {
     window.addEventListener('resize', () => this._handleResize());
     window.addEventListener('orientationchange', () => setTimeout(() => this._handleResize(), 120));
 
-    // Title start
     this.ui.btnStart.addEventListener('click', () => {
       this.audio.unlock();
       this.audio.playFeltNote(261.63, 2.2, 0.08);
@@ -199,7 +205,6 @@ class DayOneGame {
       this._loadChapter(0, { showHud: true });
     });
 
-    // Audio toggle
     this.ui.btnAudio.addEventListener('click', (e) => {
       e.stopPropagation();
       this.audio.unlock();
@@ -207,7 +212,6 @@ class DayOneGame {
       this.ui.audioIcon.textContent = muted ? '🔇' : '🔊';
     });
 
-    // Chapter drawer
     this.ui.btnChapters.addEventListener('click', (e) => {
       e.stopPropagation();
       this._openChapterModal();
@@ -221,13 +225,16 @@ class DayOneGame {
       }
     });
 
-    // Polite acknowledge button
     this.ui.btnAck.addEventListener('click', (e) => {
       e.stopPropagation();
       this._handleAckClick();
     });
 
-    // Ending choices
+    this.ui.btnContinue.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this._handleContinueClick();
+    });
+
     this.ui.btnRest.addEventListener('click', () => this._enterRestingEnding());
     this.ui.btnEndless.addEventListener('click', () => this._startEndlessMode());
     this.ui.btnPlayEndless.addEventListener('click', () => this._startEndlessMode());
@@ -237,25 +244,33 @@ class DayOneGame {
     });
     this.ui.btnPostcard.addEventListener('click', () => this._downloadPostcard());
 
-    // Portrait ignore button
     this.ui.btnIgnoreRotate.addEventListener('click', () => {
       this.ignoreRotate = true;
       this.ui.rotateHint.classList.add('hidden');
     });
 
-    // Keyboard controls
     window.addEventListener('keydown', (e) => {
       if (e.code === 'ArrowRight' || e.code === 'KeyD' || e.code === 'Space') {
         if (this.state.mode === 'title') return;
+        if (this.pendingContinueCallback && e.code === 'Space') {
+          e.preventDefault();
+          this._handleContinueClick();
+          return;
+        }
         e.preventDefault();
         this.audio.unlock();
         if (!this.input.keyPush) {
-          this.input.pulseBoost = Math.min(0.14, this.input.pulseBoost + 0.06);
+          this.input.pulseBoost = Math.min(0.16, this.input.pulseBoost + 0.075);
         }
         this.input.keyPush = true;
-      } else if ((e.code === 'Enter' || e.code === 'KeyE') && this.pendingAckCallback) {
-        e.preventDefault();
-        this._handleAckClick();
+      } else if (e.code === 'Enter' || e.code === 'KeyE') {
+        if (this.pendingAckCallback) {
+          e.preventDefault();
+          this._handleAckClick();
+        } else if (this.pendingContinueCallback) {
+          e.preventDefault();
+          this._handleContinueClick();
+        }
       }
     });
 
@@ -265,14 +280,13 @@ class DayOneGame {
       }
     });
 
-    // Pointer & Touch controls on Canvas
     const startPush = (e) => {
       if (this.state.mode !== 'playing' && this.state.mode !== 'endless') return;
       if (e.target !== this.canvas) return;
       e.preventDefault();
       this.audio.unlock();
       this.input.pointerPush = true;
-      this.input.pulseBoost = Math.min(0.14, this.input.pulseBoost + 0.06);
+      this.input.pulseBoost = Math.min(0.16, this.input.pulseBoost + 0.075);
     };
     const endPush = () => {
       this.input.pointerPush = false;
@@ -292,7 +306,6 @@ class DayOneGame {
     const h = window.innerHeight;
     this.renderer.resize(w, h, window.devicePixelRatio || 1);
 
-    // Show gentle rotate prompt on portrait narrow phones
     const isPortraitPhone = h > w * 1.15 && w < 640;
     if (isPortraitPhone && !this.ignoreRotate) {
       this.ui.rotateHint.classList.remove('hidden');
@@ -301,10 +314,22 @@ class DayOneGame {
     }
   }
 
+  _computeTriggerAt(ch) {
+    // Chapter 1 hits 99% (touches DAY 2 then flips back); others randomize starting from 55%!
+    if (ch.mechanic === 'day1_flip') return 0.99;
+    if (ch.mechanic === 'slope_flip') return randRange(0.55, 0.72);
+    if (ch.mechanic === 'raise_bar') return randRange(0.78, 0.90);
+    if (ch.mechanic === 'polite_notes') return randRange(0.70, 0.85);
+    if (ch.mechanic === 'clutter_split') return randRange(0.74, 0.88);
+    if (ch.mechanic === 'wave_rain') return randRange(0.60, 0.78);
+    return randRange(0.55, 0.95);
+  }
+
   _loadChapter(index, { showHud = true } = {}) {
     this._clearTimers();
     this._hideNotice();
     this._hideAck();
+    this._hideContinue();
     this._hideEndingUI();
 
     const ch = CHAPTERS[index];
@@ -312,9 +337,11 @@ class DayOneGame {
 
     s.chapterIndex = index;
     s.chapter = ch;
+    s.activeTriggerAt = this._computeTriggerAt(ch);
     s.mode = showHud ? 'playing' : 'title';
     s.triggered = false;
     s.lockedByAck = false;
+    s.midTiltDone = false;
     s.milestoneIdx = 0;
     s.noteIdx = 0;
     s.clutterIdx = 0;
@@ -336,18 +363,19 @@ class DayOneGame {
     s.boyU = 0.05;
     s.boyPose = 'standing';
     s.stamina = 1.0;
+    s.strain = 0;
+    s.slipCooldown = 0;
     s.effortSpent = 0;
 
     s.slopeAngle = (ch.baseSlopeDeg * Math.PI) / 180;
     s.targetSlopeAngle = s.slopeAngle;
-    s.slopeLerpSpeed = 2.0;
+    s.slopeLerpSpeed = 1.8;
 
-    s.targetWaveAmp = ch.mechanic === 'wave_rain' ? 0.95 : 0;
-    s.waveAmp = s.targetWaveAmp * 0.4;
+    s.targetWaveAmp = ch.mechanic === 'wave_rain' ? 1.05 : 0;
+    s.waveAmp = s.targetWaveAmp * 0.45;
     s.targetRain = ch.rain ? 0.85 : 0;
     s.targetWind = ch.rain ? 0.25 : 0.09;
 
-    // Reset crow
     s.crow = {
       visible: true,
       perched: false,
@@ -361,7 +389,6 @@ class DayOneGame {
       landedOnce: false,
     };
 
-    // HUD labels
     this.ui.dayLabel.textContent = ch.dayLabel;
     this.ui.chapterSub.textContent = ch.subtitle;
     this.ui.progressText.textContent = '0%';
@@ -381,6 +408,7 @@ class DayOneGame {
     this._hideEndingUI();
     this._hideNotice();
     this._hideAck();
+    this._hideContinue();
 
     const s = this.state;
     s.mode = 'endless';
@@ -388,18 +416,24 @@ class DayOneGame {
     s.endingWarmth = 0;
     s.restingGlow = 0;
     s.catAlpha = 0;
+
+    const randomWave = Math.random() < 0.5;
+    const baseDeg = randRange(18, 25);
+
     s.chapter = {
       id: 99,
       code: '∞',
-      dayLabel: `DAY 1`,
+      dayLabel: 'DAY 1',
       name: '又是第一天',
       subtitle: `第 ${s.endlessCount} 次第一天`,
-      baseSlopeDeg: 19,
-      triggerAt: 0.94,
-      weight: 1.02,
+      baseSlopeDeg: baseDeg,
+      crowAt: randRange(0.2, 0.42),
+      weight: randRange(1.04, 1.18),
       flagText: 'DAY 2',
       mechanic: 'endless',
+      continueLabel: '继续 Day 1',
     };
+    s.activeTriggerAt = randRange(0.55, 0.96);
     s.triggered = false;
     s.boulderSplit = 0;
     s.handProgress = 0;
@@ -410,12 +444,14 @@ class DayOneGame {
     s.boulderVel = 0;
     s.boyU = 0.05;
     s.boyPose = 'standing';
+    s.stamina = 1.0;
+    s.strain = 0;
     s.flagU = 0.94;
     s.targetFlagU = 0.94;
-    s.targetSlopeAngle = (19 * Math.PI) / 180;
-    s.targetWaveAmp = 0;
-    s.targetRain = 0;
-    s.targetWind = 0.1;
+    s.targetSlopeAngle = (baseDeg * Math.PI) / 180;
+    s.targetWaveAmp = randomWave ? randRange(0.55, 1.05) : 0;
+    s.targetRain = randomWave ? 0.45 : 0;
+    s.targetWind = 0.12;
 
     this.ui.dayLabel.textContent = 'DAY 1';
     this.ui.chapterSub.textContent = `第 ${s.endlessCount} 次第一天`;
@@ -434,12 +470,15 @@ class DayOneGame {
     this.ui.noticeBody.textContent = body || '';
     if (flipCalendar) {
       this.ui.flipCalendar.classList.remove('hidden');
-      this.ui.flipFace.textContent = 'DAY 1';
+      this.ui.flipFace.textContent = 'DAY 2';
       this.ui.flipCard.classList.remove('flipping');
       void this.ui.flipCard.offsetWidth;
-      this._after(360, () => {
+      this._after(520, () => {
         this.ui.flipCard.classList.add('flipping');
         this.audio.playAckClick();
+        this._after(390, () => {
+          this.ui.flipFace.textContent = 'DAY 1';
+        });
       });
     } else {
       this.ui.flipCalendar.classList.add('hidden');
@@ -472,12 +511,33 @@ class DayOneGame {
     cb();
   }
 
+  _showContinue(label, callback) {
+    this.state.mode = 'await_continue';
+    this.ui.continueText.textContent = label || '站起来';
+    this.ui.btnContinue.classList.remove('hidden');
+    this.pendingContinueCallback = callback;
+  }
+
+  _hideContinue() {
+    this.ui.btnContinue.classList.add('hidden');
+    this.pendingContinueCallback = null;
+  }
+
+  _handleContinueClick() {
+    if (!this.pendingContinueCallback) return;
+    this.audio.unlock();
+    this.audio.playAckClick();
+    const cb = this.pendingContinueCallback;
+    this._hideContinue();
+    cb();
+  }
+
   _showWhisper(text, seconds = 3.0) {
     this.state.whisperText = text;
     this.state.whisperTimer = seconds;
   }
 
-  _showThought(text, seconds = 2.6) {
+  _showThought(text, seconds = 6.5) {
     if (!text) return;
     this.state.thoughtText = text;
     this.state.thoughtTimer = seconds;
@@ -494,7 +554,7 @@ class DayOneGame {
     this.ui.toastIcon.textContent = ks.icon;
     this.ui.toastText.textContent = `兜里多了：${ks.name}`;
     this.ui.keepsakeToast.classList.remove('hidden');
-    this._after(3000, () => {
+    this._after(3400, () => {
       this.ui.keepsakeToast.classList.add('hidden');
     });
   }
@@ -548,7 +608,6 @@ class DayOneGame {
     this.ui.chapterModal.classList.remove('hidden');
   }
 
-  // Trigger chapter climax!
   _triggerChapterEvent() {
     const s = this.state;
     if (s.triggered) return;
@@ -558,78 +617,74 @@ class DayOneGame {
     this.input.pointerPush = false;
     s.boyPose = 'standing';
 
-    // Crow calmly flies off before chaos
     this._crowFlyOff();
-
     const ch = s.chapter;
 
     if (ch.mechanic === 'day1_flip') {
-      this._showNotice(ch.notice);
-      s.targetWind = 0.85;
-      this._after(1050, () => {
-        s.boulderVel = -0.34;
+      // Brief pause right at 100% DAY 2 so the contrast actually lands!
+      this.ui.progressText.textContent = '100%';
+      this._after(320, () => {
+        this._showNotice(ch.notice);
+        s.targetWind = 0.88;
+      });
+      this._after(1450, () => {
+        s.boulderVel = -0.36;
         this._spawnWindBurst(18);
         s.boyPose = 'sitting';
-      });
-      this._after(3200, () => {
-        s.targetWind = 0.09;
-        this._hideNotice();
-        this._showThought(ch.afterThought, 2.4);
-        this._collectKeepsake(ch.keepsake);
-      });
-      this._after(5800, () => this._loadChapter(1, { showHud: true }));
-    } else if (ch.mechanic === 'slope_flip') {
-      this._showNotice(ch.notice);
-      this._after(700, () => {
-        s.slopeLerpSpeed = 1.65;
-        s.targetSlopeAngle = (-15 * Math.PI) / 180;
-        this.audio.playThud(0.5);
+        s.shake = 0.55;
       });
       this._after(3400, () => {
-        this._hideNotice();
-        this._showThought(ch.afterThought, 2.6);
+        s.targetWind = 0.09;
+        this._showThought(ch.afterThought, 99);
         this._collectKeepsake(ch.keepsake);
+        this._showContinue(ch.continueLabel, () => this._loadChapter(1, { showHud: true }));
       });
-      this._after(5200, () => {
-        s.targetSlopeAngle = (19 * Math.PI) / 180;
+    } else if (ch.mechanic === 'slope_flip') {
+      this._showNotice(ch.notice);
+      this._after(800, () => {
+        s.slopeLerpSpeed = 1.45;
+        s.targetSlopeAngle = (-16 * Math.PI) / 180;
+        this.audio.playThud(0.55);
       });
-      this._after(6200, () => this._loadChapter(2, { showHud: true }));
+      this._after(2900, () => {
+        this._showThought(ch.afterThought, 99);
+        this._collectKeepsake(ch.keepsake);
+        this._showContinue(ch.continueLabel, () => this._loadChapter(2, { showHud: true }));
+      });
     } else if (ch.mechanic === 'raise_bar') {
       this._showNotice(ch.notice);
-      this._after(650, () => {
-        s.slopeLerpSpeed = 2.4;
+      this._after(750, () => {
+        s.slopeLerpSpeed = 2.2;
         s.targetSlopeAngle = (68 * Math.PI) / 180;
         s.targetFlagU = 1.04;
         s.boulderVel = -0.45;
         s.boyPose = 'sitting';
-        s.shake = 0.9;
-        this.audio.playThud(0.75);
+        s.shake = 0.95;
+        this.audio.playThud(0.78);
       });
-      this._after(3100, () => {
-        this._hideNotice();
+      this._after(2900, () => {
         s.targetSlopeAngle = (19 * Math.PI) / 180;
-        this._showThought(ch.afterThought, 2.6);
+        this._showThought(ch.afterThought, 99);
         this._collectKeepsake(ch.keepsake);
+        this._showContinue(ch.continueLabel, () => this._loadChapter(3, { showHud: true }));
       });
-      this._after(5700, () => this._loadChapter(3, { showHud: true }));
     } else if (ch.mechanic === 'polite_notes') {
       this._showNotice(ch.notice);
-      this._after(850, () => {
+      this._after(900, () => {
         s.boulderVel = -0.38;
         s.boyPose = 'sitting';
-        this.audio.playThud(0.5);
+        this.audio.playThud(0.55);
       });
-      this._after(2300, () => {
+      this._after(2200, () => {
         this._showAck(ch.finalAck || '好的', () => {
           this._hideNotice();
-          this._showThought(ch.afterThought, 2.2);
+          this._showThought(ch.afterThought, 99);
           this._collectKeepsake(ch.keepsake);
-          this._after(2700, () => this._loadChapter(4, { showHud: true }));
+          this._showContinue(ch.continueLabel, () => this._loadChapter(4, { showHud: true }));
         });
       });
     } else if (ch.mechanic === 'clutter_split') {
       this._showNotice(ch.notice);
-      // Animate polite pale hands descending and lifting clean half away
       const start = performance.now();
       const animHands = (now) => {
         const t = (now - start) / 1000;
@@ -642,23 +697,21 @@ class DayOneGame {
       };
       requestAnimationFrame(animHands);
 
-      this._after(1250, () => {
+      this._after(1300, () => {
         s.boulderVel = -0.36;
         s.boyPose = 'sitting';
-        s.shake = 0.65;
-        this.audio.playThud(0.7);
+        s.shake = 0.7;
+        this.audio.playThud(0.75);
       });
-      this._after(3600, () => {
-        this._hideNotice();
-        this._showThought(ch.afterThought, 2.6);
+      this._after(3300, () => {
+        this._showThought(ch.afterThought, 99);
         this._collectKeepsake(ch.keepsake);
+        this._showContinue(ch.continueLabel, () => this._loadChapter(5, { showHud: true }));
       });
-      this._after(6200, () => this._loadChapter(5, { showHud: true }));
     } else if (ch.mechanic === 'wave_rain') {
-      // Chapter 6 quiet climax — no corporate card!
-      s.boulderVel = -0.30;
-      s.targetWaveAmp = 1.35;
-      this._after(2300, () => {
+      s.boulderVel = -0.32;
+      s.targetWaveAmp = 1.4;
+      this._after(2400, () => {
         s.targetWaveAmp = 0.0;
         s.targetSlopeAngle = (5 * Math.PI) / 180;
         s.targetRain = 0.22;
@@ -669,7 +722,7 @@ class DayOneGame {
         this.ui.endingChoices.classList.remove('hidden');
       });
     } else if (ch.mechanic === 'endless') {
-      const twist = ENDLESS_TWISTS[(s.endlessCount - 1) % ENDLESS_TWISTS.length];
+      const twist = ENDLESS_TWISTS[Math.floor(Math.random() * ENDLESS_TWISTS.length)];
       this._showNotice({
         tag: `DAY 1 · #${s.endlessCount}`,
         title: twist.title,
@@ -677,27 +730,28 @@ class DayOneGame {
         flipCalendar: twist.kind === 'breeze',
       });
       if (twist.kind === 'flip') {
-        this._after(650, () => {
-          s.targetSlopeAngle = (-14 * Math.PI) / 180;
+        this._after(700, () => {
+          s.targetSlopeAngle = (-15 * Math.PI) / 180;
         });
       } else if (twist.kind === 'steep') {
-        this._after(650, () => {
+        this._after(700, () => {
           s.targetSlopeAngle = (64 * Math.PI) / 180;
           s.boulderVel = -0.4;
+          s.boyPose = 'sitting';
         });
       } else {
-        s.targetWind = 0.78;
+        s.targetWind = 0.8;
         this._after(800, () => {
-          s.boulderVel = -0.35;
+          s.boulderVel = -0.36;
+          s.boyPose = 'sitting';
           this._spawnWindBurst(14);
         });
       }
-      this._after(3300, () => {
-        this._hideNotice();
+      this._after(2800, () => {
         s.endlessCount += 1;
         this.save.endlessBest = Math.max(this.save.endlessBest, s.endlessCount);
         this._persistSave();
-        this._startEndlessMode();
+        this._showContinue(`开始第 ${s.endlessCount} 次第一天`, () => this._startEndlessMode());
       });
     }
   }
@@ -713,7 +767,6 @@ class DayOneGame {
     s.targetSlopeAngle = (3.5 * Math.PI) / 180;
     s.targetWaveAmp = 0;
 
-    // Position boy comfortably leaning against boulder
     s.boulderU = 0.56;
     s.boyU = 0.485;
     s.boulderVel = 0;
@@ -729,17 +782,14 @@ class DayOneGame {
   }
 
   _downloadPostcard() {
-    // Export a clean framed 16:9 storybook postcard PNG
     const out = document.createElement('canvas');
     out.width = 1600;
     out.height = 900;
     const g = out.getContext('2d');
 
-    // Fill warm paper margin
     g.fillStyle = '#f2ede4';
     g.fillRect(0, 0, out.width, out.height);
 
-    // Draw current live canvas framed neatly
     const pad = 44;
     const frameW = out.width - pad * 2;
     const frameH = out.height - pad * 2 - 74;
@@ -756,12 +806,10 @@ class DayOneGame {
     }
     g.drawImage(src, sx, sy, sw, sh, pad, pad, frameW, frameH);
 
-    // Subtle hairline border
     g.strokeStyle = 'rgba(60, 54, 49, 0.22)';
     g.lineWidth = 2;
     g.strokeRect(pad, pad, frameW, frameH);
 
-    // Bottom poetic caption
     g.fillStyle = '#3c3631';
     g.font = '400 26px "Songti SC", "STSong", Georgia, serif';
     g.fillText('山坡还会变，石头还会滚。但今天，先靠一会儿。', pad + 4, out.height - 46);
@@ -800,10 +848,10 @@ class DayOneGame {
         kind: 'dust',
         x: x + (Math.random() - 0.5) * 14,
         y: y + (Math.random() - 0.5) * 6,
-        vx: -18 - Math.random() * 24,
+        vx: -20 - Math.random() * 26,
         vy: -10 - Math.random() * 18,
         size: 2.5 + Math.random() * 4.5,
-        alpha: 0.45,
+        alpha: 0.48,
         life: 0.75 + Math.random() * 0.4,
         color: '#c9bfb1',
       });
@@ -818,7 +866,7 @@ class DayOneGame {
       vx: 14 + Math.random() * 10,
       vy: -12 - Math.random() * 10,
       size: 4 + Math.random() * 3,
-      alpha: 0.52,
+      alpha: 0.55,
       life: 0.9,
     });
   }
@@ -847,9 +895,9 @@ class DayOneGame {
       text,
       x: b.x + (Math.random() - 0.5) * 24,
       y: b.y - 190,
-      targetY: b.y - 84,
+      targetY: b.y - 86,
       vx: 0,
-      vy: 120,
+      vy: 135,
       rot: (Math.random() - 0.5) * 0.1,
       alpha: 0.96,
       life: 99,
@@ -861,19 +909,17 @@ class DayOneGame {
     const s = this.state;
     s.time += dt;
     s.shake = Math.max(0, s.shake - dt * 2.4);
-    s.inputPulse = 0;
-    s.inputPushActive = (this.input.keyPush || this.input.pointerPush) && !s.lockedByAck;
-    this.input.pulseBoost = Math.max(0, this.input.pulseBoost - dt * 0.35);
+    s.slipCooldown = Math.max(0, s.slipCooldown - dt);
+    s.inputPushActive = (this.input.keyPush || this.input.pointerPush) && !s.lockedByAck && s.slipCooldown <= 0;
+    this.input.pulseBoost = Math.max(0, this.input.pulseBoost - dt * 0.32);
 
-    // Smooth atmospheric interpolations
     s.slopeAngle += (s.targetSlopeAngle - s.slopeAngle) * Math.min(1, dt * s.slopeLerpSpeed);
     s.flagU += (s.targetFlagU - s.flagU) * Math.min(1, dt * 2.5);
     s.waveAmp += (s.targetWaveAmp - s.waveAmp) * Math.min(1, dt * 1.4);
-    if (s.waveAmp > 0.01) s.wavePhase += dt * 1.35;
+    if (s.waveAmp > 0.01) s.wavePhase += dt * 1.45;
     s.rainLevel += (s.targetRain - s.rainLevel) * Math.min(1, dt * 1.2);
     s.windStrength += (s.targetWind - s.windStrength) * Math.min(1, dt * 2.0);
 
-    // Ending warmth & cat fade-in
     if (s.isResting) {
       s.endingWarmth = Math.min(1, s.endingWarmth + dt * 0.35);
       s.restingGlow = Math.min(1, s.restingGlow + dt * 0.42);
@@ -882,7 +928,6 @@ class DayOneGame {
       }
     }
 
-    // Whisper & thought bubble fades
     if (s.whisperTimer > 0) {
       s.whisperTimer -= dt;
       s.whisperAlpha = Math.min(1, s.whisperAlpha + dt * 2.6);
@@ -897,97 +942,118 @@ class DayOneGame {
       s.thoughtAlpha = Math.max(0, s.thoughtAlpha - dt * 2.2);
     }
 
-    // Main gameplay physics
+    // Main gameplay physics with REAL heavy resistance, slope drag & slip!
     const ch = s.chapter;
     const localAngle = this.renderer.getLocalAngle(s, s.boulderU);
-    const clutterDrag = 1 + s.clutter.length * 0.08 + s.stuckNotes.length * 0.05;
+    const crowWeight = s.crow.perched ? 0.16 : 0;
+    const clutterDrag = 1 + s.clutter.length * 0.16 + s.stuckNotes.length * 0.09 + crowWeight;
     const totalWeight = (ch ? ch.weight : 1) * clutterDrag;
 
     if (s.mode === 'playing' || s.mode === 'endless') {
       const pushing = s.inputPushActive;
+      // Real gravity pulling downhill based on actual local terrain slope!
+      const slopeGravity = Math.sin(Math.max(0, localAngle)) * 0.23 * totalWeight;
 
       if (pushing) {
         if (!s.hasPushedOnce) {
           s.hasPushedOnce = true;
-          this._after(1400, () => this.ui.controlHint.classList.add('hidden'));
+          this._after(2600, () => this.ui.controlHint.classList.add('hidden'));
         }
         s.boyPose = 'pushing';
-        // Gentle stamina drain (never fully stops movement)
-        s.stamina = Math.max(0.14, s.stamina - dt * 0.14);
+        // Build up physical push strain against heavy inertia
+        s.strain = Math.min(1, s.strain + dt * 2.6);
+        s.stamina = Math.max(0, s.stamina - dt * (0.19 + Math.max(0, localAngle - 0.3) * 0.25));
         s.effortSpent += dt;
 
-        const fatigueFactor = 0.62 + s.stamina * 0.38;
-        const basePushSpeed = (0.068 + this.input.pulseBoost * 0.28) * fatigueFactor / totalWeight;
-        const slopePenalty = Math.max(0.42, 1 - Math.max(0, localAngle - 0.32) * 0.65);
-        const targetVel = basePushSpeed * slopePenalty;
+        // If player pushes until completely out of breath -> sneakers slip on gravel!
+        if (s.stamina <= 0.02) {
+          s.slipCooldown = 0.72;
+          s.stamina = 0.28;
+          s.boulderVel = -0.14;
+          s.shake = 0.45;
+          this.audio.playSlip();
+          if (s.boyScreen) {
+            this._spawnDust(s.boyScreen.x, s.boyScreen.y, 6);
+            this._spawnBreath(s.boyScreen.x, s.boyScreen.y);
+          }
+          this._showWhisper('脚底打滑了，喘口气再顶', 1.6);
+        } else {
+          const fatigueFactor = 0.28 + s.stamina * 0.72;
+          const pushForce = (0.148 + this.input.pulseBoost * 0.32) * s.strain * fatigueFactor;
+          // Net acceleration = pushForce / totalWeight - slopeGravity
+          const netAccel = (pushForce / totalWeight) - slopeGravity * 0.62;
+          s.boulderVel += netAccel * dt * 2.4;
+          // Clamp realistic heavy creeping max speed
+          const maxUpSpeed = Math.max(0.018, (0.056 * fatigueFactor) / totalWeight);
+          s.boulderVel = Math.max(-0.18, Math.min(maxUpSpeed, s.boulderVel));
 
-        s.boulderVel += (targetVel - s.boulderVel) * Math.min(1, dt * 6.5);
-        s.walkPhase += dt * (6.2 + s.boulderVel * 32);
-        s.stepAccum += dt * (2.6 + s.boulderVel * 10);
+          // Extra subtle terrain wobble drag when rolling over bumpy clutter
+          if (s.clutter.length > 0 && Math.sin(s.boulderRot * 2) > 0.72) {
+            s.boulderVel *= 0.88;
+          }
+        }
+
+        s.walkPhase += dt * (4.4 + Math.max(0, s.boulderVel) * 46);
+        s.stepAccum += dt * (2.1 + Math.max(0, s.boulderVel) * 14);
 
         if (s.stepAccum >= 1) {
           s.stepAccum = 0;
           this.audio.playStep();
           if (s.boyScreen) this._spawnDust(s.boyScreen.x - 4, s.boyScreen.y, 2);
-          if (s.stamina < 0.45 && s.boyScreen && Math.random() < 0.55) {
+          if (s.stamina < 0.52 && s.boyScreen && Math.random() < 0.65) {
             this._spawnBreath(s.boyScreen.x, s.boyScreen.y);
           }
         }
       } else {
-        s.boyPose = 'standing';
-        s.stamina = Math.min(1, s.stamina + dt * 0.42);
-        // Gentle gravity slip backward when not pushing
-        const grav = Math.sin(localAngle) * 0.14;
+        s.boyPose = s.slipCooldown > 0 ? 'sitting' : 'standing';
+        s.strain = Math.max(0, s.strain - dt * 4.5);
+        s.stamina = Math.min(1, s.stamina + dt * 0.55);
+
         if (s.lockedByAck) {
-          // Hold boulder steady while reading a polite note!
-          s.boulderVel *= Math.max(0, 1 - dt * 9);
+          s.boulderVel *= Math.max(0, 1 - dt * 10);
         } else {
-          s.boulderVel -= grav * dt;
-          s.boulderVel = Math.max(-0.18, s.boulderVel * Math.max(0, 1 - dt * 2.2));
+          // Real backward pull when you let go!
+          s.boulderVel -= slopeGravity * dt * 1.45;
+          s.boulderVel = Math.max(-0.26, s.boulderVel * Math.max(0, 1 - dt * 1.15));
         }
       }
 
       s.boulderU += s.boulderVel * dt;
       if (s.boulderU < s.startU + 0.04) {
         s.boulderU = s.startU + 0.04;
+        if (s.boulderVel < -0.08) this.audio.playThud(0.28);
         if (s.boulderVel < 0) s.boulderVel = 0;
       }
 
-      // Rotate boulder accurately by distance traveled
       const slopeLen = Math.min(this.renderer.width * 0.78, this.renderer.height * 1.45);
       const ds = s.boulderVel * dt * slopeLen;
       s.boulderRot += ds / Math.max(24, s.boulderRadius);
 
-      // Keep boy tucked right behind boulder
       const contactOffset = 0.088;
       const desiredBoyU = s.boulderU - contactOffset;
       s.boyU += (desiredBoyU - s.boyU) * Math.min(1, dt * 12);
 
-      // Compute progress toward summit flag
       const rawProg = (s.boulderU - (s.startU + 0.04)) / Math.max(0.2, s.flagU - (s.startU + 0.04));
       const prog = Math.max(0, Math.min(0.99, rawProg));
       this.ui.progressText.textContent = `${Math.floor(prog * 100)}%`;
 
-      // Crow lands calmly around 35% progress!
-      if (prog > 0.32 && !s.crow.landedOnce && !s.crow.flyingIn && !s.crow.flyingOut) {
+      // Crow lands calmly and adds tangible weight!
+      const crowAt = ch.crowAt || 0.34;
+      if (prog > crowAt && !s.crow.landedOnce && !s.crow.flyingIn && !s.crow.flyingOut) {
         s.crow.flyingIn = true;
         s.crow.x = -40;
         s.crow.y = this.renderer.height * 0.2;
         s.crow.facing = -1;
       }
 
-      // Chapter mid-climb beats
       this._checkChapterBeats(prog);
 
-      // Climax trigger!
-      if (prog >= ch.triggerAt) {
+      if (prog >= s.activeTriggerAt) {
         this._triggerChapterEvent();
       }
-    } else if (s.mode === 'cutscene') {
-      // Cutscene boulder physics
+    } else if (s.mode === 'cutscene' || s.mode === 'await_continue') {
       const isDownhillFlip = s.slopeAngle < -0.02;
       if (isDownhillFlip) {
-        // Chapter 2 downhill flip: boulder physically accelerates DOWN the newly flipped right-sloping hill!
         s.boulderVel += 0.56 * dt;
         s.boulderVel = Math.min(0.85, s.boulderVel);
         s.boulderU += s.boulderVel * dt;
@@ -1011,12 +1077,10 @@ class DayOneGame {
       const slopeLen = Math.min(this.renderer.width * 0.78, this.renderer.height * 1.45);
       s.boulderRot += (s.boulderVel * dt * slopeLen) / Math.max(24, s.boulderRadius);
 
-      // Keep boy positioned naturally during cutscenes
       if (s.boyPose === 'sitting') {
         const targetSeatU = Math.max(s.startU + 0.01, Math.min(s.boyU, s.boulderU + 0.09));
         s.boyU += (targetSeatU - s.boyU) * Math.min(1, dt * 1.8);
       } else if (s.chapter && s.chapter.mechanic === 'wave_rain') {
-        // In Ch 6 climax, boy walks down smoothly to stand next to resting stone
         const targetStandU = Math.max(s.startU, s.boulderU - 0.088);
         if (Math.abs(s.boyU - targetStandU) > 0.01) {
           s.boyU += (targetStandU - s.boyU) * Math.min(1, dt * 1.8);
@@ -1024,17 +1088,17 @@ class DayOneGame {
         }
       }
 
-      const rawProg = (s.boulderU - (s.startU + 0.04)) / Math.max(0.2, s.flagU - (s.startU + 0.04));
-      this.ui.progressText.textContent = `${Math.max(0, Math.min(99, Math.floor(rawProg * 100)))}%`;
+      if (s.mode === 'cutscene') {
+        const rawProg = (s.boulderU - (s.startU + 0.04)) / Math.max(0.2, s.flagU - (s.startU + 0.04));
+        if (!(s.chapter && s.chapter.mechanic === 'day1_flip' && s.boulderVel === 0 && rawProg > 0.95)) {
+          this.ui.progressText.textContent = `${Math.max(0, Math.min(99, Math.floor(rawProg * 100)))}%`;
+        }
+      }
     }
 
-    // Update crow flight
     this._updateCrow(dt);
-
-    // Update particles
     this._updateParticles(dt);
 
-    // Update continuous Web Audio
     this.audio.updateContinuous({
       stoneSpeed: s.boulderVel,
       windStrength: s.windStrength,
@@ -1048,31 +1112,40 @@ class DayOneGame {
     const ch = s.chapter;
     if (!ch) return;
 
+    // Chapter 2 subtle early slope shift so the hill feels alive!
+    if (ch.mechanic === 'slope_flip' && !s.midTiltDone && prog >= 0.34) {
+      s.midTiltDone = true;
+      s.targetSlopeAngle = (27 * Math.PI) / 180;
+      this._showWhisper('坡度好像悄悄变陡了一点', 2.4);
+    }
+
     // Chapter 3: Raise the bar milestones
     if (ch.mechanic === 'raise_bar' && ch.milestones && s.milestoneIdx < ch.milestones.length) {
       const m = ch.milestones[s.milestoneIdx];
       if (prog >= m.at) {
         s.milestoneIdx++;
         s.targetSlopeAngle = (m.slopeDeg * Math.PI) / 180;
-        s.targetFlagU = Math.min(1.03, s.targetFlagU + 0.025);
+        s.targetFlagU = Math.min(1.03, s.targetFlagU + 0.028);
+        s.boulderVel = Math.min(s.boulderVel, -0.05);
         this._showWhisper(m.whisper, 2.8);
-        this.audio.playFeltNote(392 - s.milestoneIdx * 28, 1.6, 0.06);
+        this.audio.playFeltNote(293.66 - s.milestoneIdx * 24, 1.6, 0.065);
       }
     }
 
-    // Chapter 4: Polite floating notes requiring "[ 好的 ]"
+    // Chapter 4: Polite floating notes requiring "[ 好的 ]" (and bumping stone slightly back!)
     if (ch.mechanic === 'polite_notes' && ch.notes && s.noteIdx < ch.notes.length && !s.lockedByAck) {
       const note = ch.notes[s.noteIdx];
       if (prog >= note.at) {
         s.noteIdx++;
         s.lockedByAck = true;
+        s.boulderVel = -0.06;
+        s.shake = 0.3;
         this.input.keyPush = false;
         this.input.pointerPush = false;
         this._spawnFallingNote(note.text);
         this.audio.playNoticeChime();
         this._showAck(note.ack || '好的', () => {
           s.stuckNotes.push({ angle: (s.noteIdx * 1.45) - s.boulderRot });
-          // Release pinned floating notes
           for (const pt of s.particles) {
             if (pt.kind === 'falling_note' && pt.pinned) {
               pt.pinned = false;
@@ -1084,7 +1157,7 @@ class DayOneGame {
       }
     }
 
-    // Chapter 5: Clutter drops sticking onto boulder
+    // Chapter 5: Clutter drops sticking onto boulder (real thud + pushback!)
     if (ch.mechanic === 'clutter_split' && ch.clutterDrops && s.clutterIdx < ch.clutterDrops.length) {
       const drop = ch.clutterDrops[s.clutterIdx];
       if (prog >= drop.at) {
@@ -1093,8 +1166,9 @@ class DayOneGame {
           kind: drop.kind,
           angle: -s.boulderRot + (s.clutterIdx * 1.25 - 0.6),
         });
-        s.shake = 0.45;
-        this.audio.playThud(0.5);
+        s.boulderVel = -0.09;
+        s.shake = 0.55;
+        this.audio.playThud(0.6);
         this._showWhisper(drop.whisper, 2.6);
       }
     }
@@ -1115,6 +1189,10 @@ class DayOneGame {
         c.perched = true;
         c.landedOnce = true;
         c.facing = 1;
+        // Tangible weight jolt when crow lands!
+        this.state.boulderVel = Math.min(this.state.boulderVel, -0.075);
+        this.state.shake = 0.3;
+        this.audio.playThud(0.32);
         this.audio.playCrowCaw();
       }
     } else if (c.flyingOut) {
