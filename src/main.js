@@ -942,79 +942,65 @@ class DayOneGame {
       s.thoughtAlpha = Math.max(0, s.thoughtAlpha - dt * 2.2);
     }
 
-    // Main gameplay physics with REAL heavy resistance, slope drag & slip!
+    // Main gameplay physics: heavy, tactile, steady climb — NEVER traps player in a slip loop!
     const ch = s.chapter;
     const localAngle = this.renderer.getLocalAngle(s, s.boulderU);
-    const crowWeight = s.crow.perched ? 0.16 : 0;
-    const clutterDrag = 1 + s.clutter.length * 0.16 + s.stuckNotes.length * 0.09 + crowWeight;
+    const crowWeight = s.crow.perched ? 0.10 : 0;
+    const clutterDrag = 1 + s.clutter.length * 0.08 + s.stuckNotes.length * 0.05 + crowWeight;
     const totalWeight = (ch ? ch.weight : 1) * clutterDrag;
 
     if (s.mode === 'playing' || s.mode === 'endless') {
       const pushing = s.inputPushActive;
-      // Real gravity pulling downhill based on actual local terrain slope!
-      const slopeGravity = Math.sin(Math.max(0, localAngle)) * 0.23 * totalWeight;
+      // Real gravity pulling downhill when you let go
+      const slopeGravity = Math.sin(Math.max(0.05, localAngle)) * 0.25;
 
       if (pushing) {
         if (!s.hasPushedOnce) {
           s.hasPushedOnce = true;
-          this._after(2600, () => this.ui.controlHint.classList.add('hidden'));
+          this._after(2400, () => this.ui.controlHint.classList.add('hidden'));
         }
         s.boyPose = 'pushing';
-        // Build up physical push strain against heavy inertia
-        s.strain = Math.min(1, s.strain + dt * 2.6);
-        s.stamina = Math.max(0, s.stamina - dt * (0.19 + Math.max(0, localAngle - 0.3) * 0.25));
+        // Brief heavy start-up strain (0.28s) so stone feels weighty on push-off
+        s.strain = Math.min(1, s.strain + dt * 3.6);
+        // Breath drops gently to 0.24 floor (shows sweat & slows slightly, NEVER stun-locks!)
+        s.stamina = Math.max(0.24, s.stamina - dt * 0.11);
         s.effortSpent += dt;
 
-        // If player pushes until completely out of breath -> sneakers slip on gravel!
-        if (s.stamina <= 0.02) {
-          s.slipCooldown = 0.72;
-          s.stamina = 0.28;
-          s.boulderVel = -0.14;
-          s.shake = 0.45;
-          this.audio.playSlip();
-          if (s.boyScreen) {
-            this._spawnDust(s.boyScreen.x, s.boyScreen.y, 6);
-            this._spawnBreath(s.boyScreen.x, s.boyScreen.y);
-          }
-          this._showWhisper('脚底打滑了，喘口气再顶', 1.6);
-        } else {
-          const fatigueFactor = 0.28 + s.stamina * 0.72;
-          const pushForce = (0.148 + this.input.pulseBoost * 0.32) * s.strain * fatigueFactor;
-          // Net acceleration = pushForce / totalWeight - slopeGravity
-          const netAccel = (pushForce / totalWeight) - slopeGravity * 0.62;
-          s.boulderVel += netAccel * dt * 2.4;
-          // Clamp realistic heavy creeping max speed
-          const maxUpSpeed = Math.max(0.018, (0.056 * fatigueFactor) / totalWeight);
-          s.boulderVel = Math.max(-0.18, Math.min(maxUpSpeed, s.boulderVel));
+        const fatigueFactor = 0.66 + s.stamina * 0.34;
+        // Steep slopes noticeably slow you down (feels heavy!) while always staying passable
+        const slopeFactor = Math.max(0.54, 1 - Math.max(0, localAngle - 0.32) * 0.58);
+        const waveResist = s.waveAmp > 0.05 ? (1 - Math.sin(s.boulderU * 7.2 - s.wavePhase) * 0.22) : 1;
+        const targetVel = ((0.082 + this.input.pulseBoost * 0.24) * s.strain * fatigueFactor * slopeFactor * waveResist) / totalWeight;
 
-          // Extra subtle terrain wobble drag when rolling over bumpy clutter
-          if (s.clutter.length > 0 && Math.sin(s.boulderRot * 2) > 0.72) {
-            s.boulderVel *= 0.88;
-          }
+        s.boulderVel += (targetVel - s.boulderVel) * Math.min(1, dt * 5.2);
+
+        // Subtle bumpy catch when lumpy clutter is attached in Ch 5
+        if (s.clutter.length > 0 && Math.sin(s.boulderRot * 2) > 0.78) {
+          s.boulderVel *= 0.92;
         }
 
-        s.walkPhase += dt * (4.4 + Math.max(0, s.boulderVel) * 46);
-        s.stepAccum += dt * (2.1 + Math.max(0, s.boulderVel) * 14);
+        s.walkPhase += dt * (5.2 + Math.max(0, s.boulderVel) * 42);
+        s.stepAccum += dt * (2.3 + Math.max(0, s.boulderVel) * 14);
 
         if (s.stepAccum >= 1) {
           s.stepAccum = 0;
           this.audio.playStep();
           if (s.boyScreen) this._spawnDust(s.boyScreen.x - 4, s.boyScreen.y, 2);
-          if (s.stamina < 0.52 && s.boyScreen && Math.random() < 0.65) {
+          if (s.stamina < 0.55 && s.boyScreen && Math.random() < 0.6) {
             this._spawnBreath(s.boyScreen.x, s.boyScreen.y);
           }
         }
       } else {
-        s.boyPose = s.slipCooldown > 0 ? 'sitting' : 'standing';
-        s.strain = Math.max(0, s.strain - dt * 4.5);
-        s.stamina = Math.min(1, s.stamina + dt * 0.55);
+        s.boyPose = 'standing';
+        s.strain = Math.max(0, s.strain - dt * 5.0);
+        s.stamina = Math.min(1, s.stamina + dt * 0.52);
 
         if (s.lockedByAck) {
           s.boulderVel *= Math.max(0, 1 - dt * 10);
         } else {
           // Real backward pull when you let go!
-          s.boulderVel -= slopeGravity * dt * 1.45;
-          s.boulderVel = Math.max(-0.26, s.boulderVel * Math.max(0, 1 - dt * 1.15));
+          s.boulderVel -= slopeGravity * dt * 1.4;
+          s.boulderVel = Math.max(-0.26, s.boulderVel * Math.max(0, 1 - dt * 1.2));
         }
       }
 
@@ -1190,9 +1176,9 @@ class DayOneGame {
         c.landedOnce = true;
         c.facing = 1;
         // Tangible weight jolt when crow lands!
-        this.state.boulderVel = Math.min(this.state.boulderVel, -0.075);
-        this.state.shake = 0.3;
-        this.audio.playThud(0.32);
+        this.state.boulderVel = Math.min(this.state.boulderVel, -0.035);
+        this.state.shake = 0.25;
+        this.audio.playThud(0.28);
         this.audio.playCrowCaw();
       }
     } else if (c.flyingOut) {
