@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="theme-color" content="#c9c5bc" />
+  <title>第一天 · Day One</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="app">
+    <canvas id="game-canvas"></canvas>
+
+    <!-- Minimal HUD -->
+    <header id="hud" class="hud hidden" aria-live="polite">
+      <div class="hud-left">
+        <div class="day-badge" id="day-badge">
+          <span class="day-label" id="day-label">DAY 1</span>
+          <span class="chapter-sub" id="chapter-sub">第一天</span>
+        </div>
+        <div class="keepsakes-tray" id="keepsakes-tray" title="兜里的小东西"></div>
+      </div>
+
+      <div class="hud-right">
+        <div class="progress-pill" id="progress-pill">
+          <span id="progress-text">0%</span>
+        </div>
+        <button class="icon-btn" id="btn-audio" aria-label="开关声音" title="声音">
+          <span id="audio-icon">🔊</span>
+        </button>
+        <button class="icon-btn" id="btn-chapters" aria-label="章节" title="章节">
+          <span>≡</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Minimal paper notice card (subtle system messages) -->
+    <div id="notice-layer" class="notice-layer" aria-live="polite">
+      <div id="notice-card" class="notice-card hidden">
+        <div class="notice-tag" id="notice-tag"></div>
+        <div class="notice-title" id="notice-title"></div>
+        <div class="notice-body" id="notice-body"></div>
+        <div class="flip-calendar hidden" id="flip-calendar">
+          <div class="flip-card" id="flip-card">
+            <span class="flip-face" id="flip-face">DAY 1</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Polite acknowledge button (Chapter 4 + quiet reactions) -->
+    <button id="btn-ack" class="ack-btn hidden" type="button">
+      <span class="ack-text" id="ack-text">好的</span>
+      <span class="ack-thumb">👍</span>
+    </button>
+
+    <!-- Subtle bottom control hint (fades away after player starts) -->
+    <div id="control-hint" class="control-hint hidden">
+      <span id="control-hint-text">按住 屏幕右侧 / 方向键 → / 空格 推石头</span>
+    </div>
+
+    <!-- Quiet ending choice bar (Chapter 6 climax) -->
+    <div id="ending-choices" class="ending-choices hidden">
+      <button id="btn-rest" class="choice-btn primary" type="button">先靠一会儿</button>
+      <button id="btn-endless" class="choice-btn" type="button">继续推（Day 1）</button>
+    </div>
+
+    <!-- Ending postcard & replay footer -->
+    <div id="ending-footer" class="ending-footer hidden">
+      <p class="ending-poem" id="ending-poem">山坡还会变，石头还会滚。<br />但今天，先靠一会儿。</p>
+      <div class="ending-actions">
+        <button id="btn-postcard" class="choice-btn primary" type="button">存一张今天的图</button>
+        <button id="btn-play-endless" class="choice-btn" type="button">继续无尽 Day 1</button>
+        <button id="btn-restart" class="choice-btn ghost" type="button">回到第一天</button>
+      </div>
+    </div>
+
+    <!-- Keepsake toast -->
+    <div id="keepsake-toast" class="keepsake-toast hidden">
+      <span class="toast-icon" id="toast-icon"></span>
+      <span class="toast-text" id="toast-text"></span>
+    </div>
+
+    <!-- Title Screen Overlay -->
+    <section id="title-screen" class="title-screen">
+      <div class="title-content">
+        <div class="title-kicker">DAY ONE</div>
+        <h1 class="title-main">第一天</h1>
+        <p class="title-sub">把石头推上去，然后看看会发生什么。</p>
+        <button id="btn-start" class="start-btn" type="button">开始推石头</button>
+        <p class="title-tip">电脑：按住 → / D / 空格 或鼠标 &nbsp;·&nbsp; 手机：按住屏幕</p>
+      </div>
+    </section>
+
+    <!-- Chapter drawer / quick selector -->
+    <div id="chapter-modal" class="modal hidden" role="dialog" aria-modal="true">
+      <div class="modal-card">
+        <div class="modal-header">
+          <span>山坡记录</span>
+          <button id="btn-close-modal" class="close-btn" type="button">✕</button>
+        </div>
+        <div id="chapter-list" class="chapter-list"></div>
+        <div class="modal-keepsakes">
+          <div class="modal-subtitle">兜里留下的小东西</div>
+          <div id="modal-keepsake-list" class="modal-keepsake-list"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Portrait phone gentle orientation hint -->
+    <div id="rotate-hint" class="rotate-hint hidden">
+      <div class="rotate-card">
+        <div class="rotate-icon">📱</div>
+        <p class="rotate-title">横过手机，山坡会更长一点</p>
+        <p class="rotate-sub">横屏游玩体验最佳</p>
+        <button id="btn-ignore-rotate" class="choice-btn ghost" type="button">先这样看</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
